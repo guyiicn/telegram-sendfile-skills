@@ -34,7 +34,7 @@ uv run scripts/send_large.py <path> [caption] [--target me|@user|chat_id] [--sil
 
 These are the failure modes we've actually hit. Each is in here because removing it has caused a real incident.
 
-1. **Image dispatch**: `.png/.jpg/.jpeg/.webp/.gif` should go via `sendPhoto` so they render inline in the chat. Sending them through `sendDocument` makes them attachments the user has to click. `send_file.py` auto-routes by extension.
+1. **Image dispatch**: `.png/.jpg/.jpeg/.webp/.gif` should go via `sendPhoto` so they render inline in the chat. Sending them through `sendDocument` makes them attachments the user has to click. `send_file.py` auto-routes by extension. `send_large.py` matches this behaviour by default — telethon's `send_file` auto-detects MIME and renders images/videos inline; pass `--force-document` to override.
 
 2. **Group / channel chat IDs are negative**: private = `123456789`, group = `-100xxxxxxxxxx`. `getUpdates` returns the right form — copy verbatim, don't add `-100` prefix yourself for private chats.
 
@@ -50,7 +50,7 @@ These are the failure modes we've actually hit. Each is in here because removing
 
 8. **50 MB cloud cap is a hard wall** *for the bot path*: Telegram's cloud Bot API rejects ≥ 50 MB outright. Two escape hatches: (a) `send_large.py` via user API → 4 GB cap, no extra ops cost (recommended); (b) self-host the Bot API server → 2 GB cap, see `TASKS.md`.
 
-9. **`send_large.py` writes to "Saved Messages" by default**, not to `TELEGRAM_CHAT_ID`. The user API doesn't have a "default chat" concept the way bot tokens do — `me` is your own private bookmark. Override with `--target` or `$TELEGRAM_LARGE_TARGET` to send to a group/channel/contact. **Bots and users CANNOT see each other's Saved Messages**; they're personal.
+9. **`send_large.py` target fallback chain** (first wins): `--target` CLI flag → `$TELEGRAM_LARGE_TARGET` → `$TELEGRAM_CHAT_ID` (loaded from the same `.env` as `send_file.py`) → `"me"` (Saved Messages). The .env fallback exists so a cron job that grows from small to large files keeps pushing to the same chat instead of silently redirecting to the user's private bookmark. **Bots and users still CANNOT see each other's Saved Messages**, so if you actually want delivery to "me", make sure no `TELEGRAM_CHAT_ID` is set in scope, or pass `--target me` explicitly.
 
 10. **`send_large.py` credentials are higher-stakes than bot token**: `api_id` + `api_hash` + `session.session` together = full account takeover for whoever holds them. `.gitignore` keeps `*.session` out of the repo, but session lives in `~/.config/zlib/` (out of the repo by definition). Don't symlink it into anywhere world-readable.
 

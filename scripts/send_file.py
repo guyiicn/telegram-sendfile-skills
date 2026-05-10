@@ -114,6 +114,14 @@ def get_proxy() -> str | None:
 
 
 def validate_file(file_path: str) -> Path:
+    """Existence / type / readability checks only.
+
+    Size-cap enforcement is intentionally NOT done here — it lives in
+    :func:`check_size_cap` so the preflight path can report cap status
+    as a field instead of bailing before the transport / proxy probes
+    run. Callers who want hard-fail behaviour on oversize files should
+    call ``check_size_cap`` and act on its ``ok`` field.
+    """
     path = Path(file_path).resolve()
     if not path.exists():
         raise RuntimeError(f"文件不存在: {file_path}")
@@ -121,10 +129,27 @@ def validate_file(file_path: str) -> Path:
         raise RuntimeError(f"路径不是文件: {file_path}")
     if not os.access(path, os.R_OK):
         raise RuntimeError(f"文件不可读: {file_path}")
+    return path
+
+
+def check_size_cap(path: Path) -> dict[str, Any]:
+    """Report whether ``path`` fits the configured upload cap.
+
+    Returns a dict with ``ok`` / ``size_bytes`` / ``cap_bytes`` and, when
+    over-cap, a multi-line ``hint`` naming both alternative routes
+    (send_large.py, self-hosted Bot API server). Pure inspection — never
+    raises, never exits — so preflight can fold the result into its JSON
+    report without short-circuiting other checks.
+    """
     size = path.stat().st_size
     cap = _max_size_bytes()
-    if size > cap:
-        raise RuntimeError(
+    report: dict[str, Any] = {
+        "ok": size <= cap,
+        "size_bytes": size,
+        "cap_bytes": cap,
+    }
+    if not report["ok"]:
+        report["hint"] = (
             f"文件过大 ({size / 1024 / 1024:.2f} MB > {cap / 1024 / 1024:.0f} MB). "
             "Bot API 在 cloud 端硬限 50 MB. 替代路径:\n"
             "  • 用户账号 (≤ 4 GB): uv run scripts/send_large.py "
@@ -132,7 +157,7 @@ def validate_file(file_path: str) -> Path:
             "  • 自架 Bot API server (≤ 2 GB): 见 TASKS.md, "
             "并设置 TELEGRAM_API_BASE / TELEGRAM_MAX_MB"
         )
-    return path
+    return report
 
 
 def _is_photo(path: Path) -> bool:
@@ -230,9 +255,21 @@ def _success_payload(response_json: dict, method: str, file_path: Path) -> dict[
 
 # ── preflight ───────────────────────────────────────────────────────────
 def preflight_check(file_path: Path, bot_token: str, chat_id: str) -> dict[str, Any]:
+    """Diagnostic report; never exits.
+
+    Size-cap status is a *field* (``size_ok`` + ``size_hint``), not a
+    short-circuit, so users running ``--preflight-only`` against an
+    oversized file still see whether the API / proxy are reachable. The
+    actual send path (``send_file``) is responsible for refusing to
+    upload over-cap files.
+    """
     report: dict[str, Any] = {
         "credentials": False,
         "file": False,
+        "size_ok": None,
+        "size_bytes": None,
+        "size_cap_bytes": None,
+        "size_hint": None,
         "api_reachable": False,
         "proxy_configured": False,
         "proxy_reachable": None,
@@ -252,6 +289,17 @@ def preflight_check(file_path: Path, bot_token: str, chat_id: str) -> dict[str, 
     except RuntimeError as e:
         report["errors"].append(str(e))
         return report
+
+    # Size-cap is reported, not enforced — preflight should still probe
+    # transport so users diagnosing a hung send know whether the network
+    # path itself is healthy.
+    size_report = check_size_cap(file_path)
+    report["size_ok"] = size_report["ok"]
+    report["size_bytes"] = size_report["size_bytes"]
+    report["size_cap_bytes"] = size_report["cap_bytes"]
+    if not size_report["ok"]:
+        report["size_hint"] = size_report["hint"]
+        report["errors"].append(size_report["hint"])
 
     proxy = get_proxy()
     report["proxy_configured"] = bool(proxy)
@@ -298,6 +346,15 @@ def send_file(
     bot_token: str = "",
     chat_id: str = "",
 ) -> dict[str, Any]:
+    # Hard-fail before any network I/O — and before the "正在发送..."
+    # banner — if the file exceeds the cap. validate_file no longer
+    # enforces this (preflight needs to keep going on oversize files),
+    # so the send path enforces it directly here.
+    size_report = check_size_cap(file_path)
+    if not size_report["ok"]:
+        print(f"错误: {size_report['hint']}", file=sys.stderr)
+        sys.exit(1)
+
     if _is_photo(file_path):
         method = "sendPhoto"
         field = "photo"

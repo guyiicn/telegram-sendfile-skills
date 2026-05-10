@@ -23,12 +23,24 @@ avoid a second my.telegram.org/apps registration and a second SMS-
 verified login. Both skills read:
 
   ~/.config/zlib/config.json   — {"api_id": "...", "api_hash": "..."}
-  ~/.config/zlib/session       — telethon SQLite session (user account)
+  ~/.config/zlib/session.session — telethon SQLite session (user acct)
 
-Default delivery target is ``"me"`` (Telegram "Saved Messages" — the
-user's own private bookmark chat). Override with ``--target`` for any
-entity telethon can resolve: ``@username``, numeric user/chat id,
-``+phone``, or invite link.
+**Delivery target priority** (first wins):
+    1. ``--target`` CLI flag
+    2. ``$TELEGRAM_LARGE_TARGET`` env
+    3. ``$TELEGRAM_CHAT_ID`` (loaded from .env, same source as
+       send_file.py — keeps cron / automation pushing to the same
+       chat regardless of file size)
+    4. ``"me"`` — Saved Messages, the user's private bookmark chat
+
+Pick (4) only when nothing above is set; explicit > implicit. The .env
+fallback exists so a small-file → big-file switch in a cron job doesn't
+silently redirect output to Saved Messages where nobody will see it.
+
+**Image / video handling**: telethon's ``send_file`` auto-detects MIME
+and renders images / videos inline (matches send_file.py's sendPhoto
+routing for ``.png/.jpg/.jpeg/.webp/.gif``). Pass ``--force-document``
+to send as a downloadable attachment instead.
 
 Usage:
   uv run scripts/send_large.py /path/to/big.mp4 [caption] [--target X]
@@ -56,6 +68,55 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 SESSION_FILE = CONFIG_DIR / "session"
 
 MAX_USER_API_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB hard cap
+
+
+def _load_env_file() -> None:
+    """Hand-rolled .env loader — pulls TELEGRAM_CHAT_ID into ``os.environ``.
+
+    Why not python-dotenv: this script runs under ``uv run`` with
+    ``telethon`` as the only inline dependency. Adding python-dotenv to
+    ``dependencies`` would expand the install footprint just to read a
+    two-line file; the parser below handles ``KEY=VALUE``, blank lines,
+    ``#`` comments, optional surrounding quotes, and ``export KEY=VAL``,
+    which covers every .env we ship.
+
+    Search order matches send_file.py: cwd → skill dir → ``$HOME``,
+    first wins. Existing ``os.environ`` entries take priority (so a
+    shell ``export`` overrides .env, never the other way around).
+
+    Best-effort: malformed lines are skipped silently. The .env is for
+    target-resolution fallback only; telethon credentials (api_id /
+    api_hash / session) live in ``~/.config/zlib/`` and are unrelated.
+    """
+    env_paths = [
+        Path.cwd() / ".env",
+        Path(__file__).parent.parent / ".env",
+        Path.home() / ".env",
+    ]
+    src = next((p for p in env_paths if p.exists()), None)
+    if src is None:
+        return
+    try:
+        for raw_line in src.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            if "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            # Strip matching surrounding quotes (single or double).
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            # Existing env wins — explicit shell export beats .env.
+            os.environ.setdefault(key, val)
+    except OSError:
+        return
 
 
 def _load_config() -> dict:
@@ -97,10 +158,23 @@ def _validate_file(path_str: str) -> Path:
 def _resolve_target(arg: str | None) -> str | int:
     """Pick the delivery target.
 
-    Priority: explicit --target > TELEGRAM_LARGE_TARGET env > "me".
-    Numeric strings are coerced to int (telethon needs that for chat IDs).
+    Priority: --target CLI > $TELEGRAM_LARGE_TARGET > $TELEGRAM_CHAT_ID
+    (from .env, shared with send_file.py) > "me" (Saved Messages).
+
+    The ``TELEGRAM_CHAT_ID`` fallback is what makes cron / automation
+    safe: a job that switches from small files (send_file.py) to big
+    files (send_large.py) keeps targeting the same chat instead of
+    silently redirecting to the user's private Saved Messages.
+
+    Numeric strings are coerced to int (telethon needs that for chat
+    IDs, especially negative ``-100...`` group IDs).
     """
-    raw = arg or os.getenv("TELEGRAM_LARGE_TARGET") or "me"
+    raw = (
+        arg
+        or os.getenv("TELEGRAM_LARGE_TARGET")
+        or os.getenv("TELEGRAM_CHAT_ID")
+        or "me"
+    )
     raw = raw.strip()
     if raw.lstrip("-").isdigit():
         return int(raw)
@@ -240,8 +314,9 @@ def main() -> None:
     parser.add_argument(
         "--target",
         default=None,
-        help="发送目标: 'me' (默认, Saved Messages) / @username / chat_id. "
-             "Falls back to $TELEGRAM_LARGE_TARGET if unset.",
+        help="发送目标: @username / chat_id / 'me'. "
+             "Resolution order: --target > $TELEGRAM_LARGE_TARGET > "
+             "$TELEGRAM_CHAT_ID (.env) > 'me' (Saved Messages).",
     )
     parser.add_argument(
         "--silent",
@@ -251,7 +326,9 @@ def main() -> None:
     parser.add_argument(
         "--force-document",
         action="store_true",
-        help="即使是图片/视频也作为文档发送 (默认对图片走 sendPhoto-style)",
+        help="即使是图片/视频也作为文档发送 "
+             "(默认走 telethon 自动判断: 图片/视频 inline 渲染, "
+             "其余作为 document, 与 send_file.py 行为一致)",
     )
     parser.add_argument(
         "--quiet-progress",
@@ -259,6 +336,7 @@ def main() -> None:
         help="不打印进度条 (适用 cron / 管道)",
     )
     args = parser.parse_args()
+    _load_env_file()
     asyncio.run(_upload(args))
 
 
