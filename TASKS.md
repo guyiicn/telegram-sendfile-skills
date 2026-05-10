@@ -3,9 +3,13 @@
 Things deliberately deferred. Each entry has enough context to pick up
 without re-reading the codebase.
 
-## 🔴 Self-host Bot API server to lift 50 MB cap to 2 GB
+## ⚪ Self-host Bot API server to lift 50 MB cap to 2 GB — **deprioritised**
 
-**Status**: hooks landed, server not yet stood up.
+**Status**: hooks landed; server not stood up; **superseded for most use
+cases by `scripts/send_large.py`** (user API, 4 GB cap, no ops cost).
+Keep this entry as a fallback for the specific case where you need a
+*bot* (not your user account) to send > 50 MB — e.g. group-channel
+distribution that can't be linked to a personal account.
 
 The cloud Bot API rejects uploads ≥ 50 MB outright. Telegram publishes
 a self-hostable Bot API server (https://github.com/tdlib/telegram-bot-api)

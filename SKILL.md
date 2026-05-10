@@ -1,20 +1,34 @@
 ---
 name: telegram-sendfile
-description: Load when the user wants a local file or text message delivered to their Telegram chat (sendDocument / sendPhoto / sendMessage via Bot API), typically expressed as "send xx 到 telegram / tg" or "把结果推给我 tg". Do NOT load for cross-IM (Slack, Discord, WeChat, Feishu), reading inbound TG messages (use file-manager/telegram_receiver), bot-command interaction, or files >50 MB without a local Bot API server (see TASKS.md).
+description: Load when the user wants a local file or text message delivered to their Telegram chat — covers Bot API (sendDocument / sendPhoto / sendMessage, ≤50 MB) AND user API (telethon, ≤4 GB) paths, typically expressed as "send xx 到 telegram / tg", "把结果推给我 tg", "发个大文件给我 tg". Do NOT load for cross-IM (Slack, Discord, WeChat, Feishu), reading inbound TG messages (use file-manager/telegram_receiver), or bot-command interaction.
 ---
 
 # telegram-sendfile
 
 Single-tenant outbound Telegram delivery: file or message → one chat.
 
-## Two scripts
+## Three scripts (pick by file size + identity)
+
+| Script | Size cap | Identity | Use when |
+|---|---|---|---|
+| `scripts/send_file.py` | **≤ 50 MB** | bot token | default — automated push, group/channel, fallback chain |
+| `scripts/send_message.py` | 4096 chars | bot token | text-only notifications |
+| **`scripts/send_large.py`** | **≤ 4 GB** | user API (telethon) | rare big-file uploads to your own account ("Saved Messages") |
 
 ```bash
+# ≤ 50 MB, bot delivers to TELEGRAM_CHAT_ID
 python scripts/send_file.py <path> [caption] [--preflight-only]
 python scripts/send_message.py <text> [--parse-mode Markdown|HTML|None] [--silent]
+
+# > 50 MB, user account delivers to "me" (Saved Messages) by default
+uv run scripts/send_large.py <path> [caption] [--target me|@user|chat_id] [--silent]
 ```
 
-Both load `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` from the first `.env` found in `cwd`, skill dir, or `$HOME`.
+**Auto-routing**: if you call `send_file.py` with a file ≥ 50 MB it errors out and tells you to use `send_large.py` instead.
+
+`send_file.py` / `send_message.py` load `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` from the first `.env` found in `cwd`, skill dir, or `$HOME`.
+
+`send_large.py` reads `~/.config/zlib/config.json` for `api_id` + `api_hash` and uses `~/.config/zlib/session.session` — both are **shared with the `zlib-search` skill** so a single one-time login covers both. If you don't have those files yet, set them up via the zlib-search SETUP first.
 
 ## Gotchas — read before changing transport
 
@@ -34,7 +48,11 @@ These are the failure modes we've actually hit. Each is in here because removing
 
 7. **Markdown escaping**: in `parse_mode=Markdown`, raw `_ * [ ]` in user text get parsed and break the send. Telegram rejects with `can't parse entities`. If a payload comes from variable interpolation, prefer `parse_mode=None` (or `HTML` with `html.escape`).
 
-8. **50 MB cloud cap is a hard wall**: Telegram's *cloud* Bot API rejects ≥ 50 MB outright. The escape hatch is a self-hosted Bot API server (2 GB cap). See `TASKS.md` — this is a tracked follow-up.
+8. **50 MB cloud cap is a hard wall** *for the bot path*: Telegram's cloud Bot API rejects ≥ 50 MB outright. Two escape hatches: (a) `send_large.py` via user API → 4 GB cap, no extra ops cost (recommended); (b) self-host the Bot API server → 2 GB cap, see `TASKS.md`.
+
+9. **`send_large.py` writes to "Saved Messages" by default**, not to `TELEGRAM_CHAT_ID`. The user API doesn't have a "default chat" concept the way bot tokens do — `me` is your own private bookmark. Override with `--target` or `$TELEGRAM_LARGE_TARGET` to send to a group/channel/contact. **Bots and users CANNOT see each other's Saved Messages**; they're personal.
+
+10. **`send_large.py` credentials are higher-stakes than bot token**: `api_id` + `api_hash` + `session.session` together = full account takeover for whoever holds them. `.gitignore` keeps `*.session` out of the repo, but session lives in `~/.config/zlib/` (out of the repo by definition). Don't symlink it into anywhere world-readable.
 
 ## When NOT to use
 
@@ -49,10 +67,11 @@ These are the failure modes we've actually hit. Each is in here because removing
 SKILL.md                ← you are here
 references/
   reference-card.md     ← 30-line setup card (BotFather + chat_id), model-readable
-TASKS.md                ← 2 GB / local Bot API follow-up
+TASKS.md                ← self-hosted Bot API server (deprioritised — see send_large.py)
 scripts/
-  send_file.py          ← document / photo with preflight + 4-level fallback
-  send_message.py       ← text with parse_mode + silent + socks fallback
+  send_file.py          ← bot API document / photo with preflight + 4-level fallback (≤50 MB)
+  send_message.py       ← bot API text with parse_mode + silent + socks fallback
+  send_large.py         ← user API (telethon) for files up to 4 GB → "Saved Messages"
 EVAL.md                 ← positive + forbidden test queries + smoke matrix
 ```
 

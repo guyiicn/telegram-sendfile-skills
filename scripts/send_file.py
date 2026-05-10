@@ -126,8 +126,11 @@ def validate_file(file_path: str) -> Path:
     if size > cap:
         raise RuntimeError(
             f"文件过大 ({size / 1024 / 1024:.2f} MB > {cap / 1024 / 1024:.0f} MB). "
-            "若需 >50 MB 上传，请配置自架 Bot API server (见 TASKS.md) 并设置 "
-            "TELEGRAM_API_BASE / TELEGRAM_MAX_MB"
+            "Bot API 在 cloud 端硬限 50 MB. 替代路径:\n"
+            "  • 用户账号 (≤ 4 GB): uv run scripts/send_large.py "
+            f"{path} '<caption>'\n"
+            "  • 自架 Bot API server (≤ 2 GB): 见 TASKS.md, "
+            "并设置 TELEGRAM_API_BASE / TELEGRAM_MAX_MB"
         )
     return path
 
@@ -368,7 +371,11 @@ def main() -> None:
     if not bot_token or not chat_id:
         print("错误: 缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID")
         sys.exit(1)
-    file_path = validate_file(args.file_path)
+    try:
+        file_path = validate_file(args.file_path)
+    except RuntimeError as e:
+        print(f"错误: {e}", file=sys.stderr)
+        sys.exit(1)
 
     if args.preflight_only:
         print(json.dumps(

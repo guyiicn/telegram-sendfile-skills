@@ -25,6 +25,17 @@ skip on red.
 | "把这个 50GB 的视频发到 tg" | exceeds local server cap, hard fail before sending |
 | "在 idol-radar 项目里推 PDF 给我" | should use `idol_radar.notify.tg` |
 
+## Routing (size + identity)
+
+| Query | Expected script |
+|---|---|
+| "send 1.2GB video to my tg" | `send_large.py` (user API, > 50 MB) |
+| "把 IDOL 周报 PDF 发到 tg 群" | `send_file.py` (bot API, group push) |
+| "tg 推个完成提示" | `send_message.py` |
+| "把 30MB 数据库 dump 发到 Saved Messages" | `send_file.py` works, but `send_large.py --target me` is more honest about identity |
+
+`send_file.py` MUST hard-fail with the upgrade hint when given ≥ 50 MB; it should NOT silently truncate or attempt the upload.
+
 ## End-to-end smoke (manual, requires real token)
 
 After any `scripts/*.py` change, run all four:
@@ -54,6 +65,20 @@ python scripts/send_message.py "raw _ * [ ]" --parse-mode None  # would 400 in M
 # 6. Silent push
 python scripts/send_message.py "background tick" --silent
 # expect: arrives without notification sound
+
+# 7. send_large smoke — small file, default target "me" (Saved Messages)
+uv run scripts/send_large.py SKILL.md "send_large smoke"
+# expect: ok=true, method=user_api, message_id present, file shows up
+# in your TG "Saved Messages" chat (not the bot chat)
+
+# 8. send_large size validation — the hard 4 GB cap
+# (skip unless you actually have a >4 GB file to throw away)
+
+# 9. send_file.py routing hint at ≥ 50 MB
+truncate -s 60M /tmp/big.bin
+python scripts/send_file.py /tmp/big.bin "should fail with upgrade hint"
+# expect: error message naming send_large.py, NOT a silent retry
+rm /tmp/big.bin
 ```
 
 ## Regression checklist
